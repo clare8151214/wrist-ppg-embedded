@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import queue
+import re
 import threading
 import time
 from urllib.parse import urlsplit
@@ -49,6 +50,7 @@ class State:
     def __init__(self):
         self.lock = threading.RLock()
         self.points = deque(maxlen=2500)  # session, seq, read_us, red, ir, host_mono
+        self._reset_acceleration(enabled=True)
         self.metrics = {}
         self.metric_time = 0.0
         self.messages = deque(maxlen=8)
@@ -76,6 +78,7 @@ class State:
     def set_streaming(self, enabled, now):
         with self.lock:
             self.bpm_paused = not enabled
+            self._reset_acceleration(enabled)
             self.invalidate_bpm('insufficient_bpm_samples' if enabled else 'stream_stopped', now)
             if enabled:
                 self.points.clear()
@@ -111,22 +114,46 @@ class State:
                       update_seconds=BPM_UPDATE_SECONDS)
         return result
 
+    def _reset_acceleration(self, enabled):
+        self.accept_acceleration = enabled
+        self.acceleration = None
+
+    def _set_acceleration(self, fields, now):
+        if not self.accept_acceleration:
+            return
+        try:
+            ax, ay, az = (int(field) for field in fields)
+        except ValueError:
+            return
+        if min(ax, ay, az) >= -32768 and max(ax, ay, az) <= 32767:
+            self.acceleration = dict(ax=ax, ay=ay, az=az, received_at=now)
+
     def feed(self, line, now):
-        """Return a validated sample for CSV, or None for status lines."""
+        """Return a validated optical sample for CSV, or None for other frames."""
         with self.lock:
             if line.startswith("# ERROR"):
+                self._reset_acceleration(enabled=False)
                 self.error = line
                 self.invalidate_bpm('recent_stream_fault', now, fault=True)
             if line.startswith("# PPG_STOP"):
+                self._reset_acceleration(enabled=False)
                 self.bpm_paused = True
                 self.invalidate_bpm('stream_stopped', now)
             if line.startswith("# PPG_START"):
+                self._reset_acceleration(enabled=True)
                 self.bpm_paused = False
                 self.invalidate_bpm('insufficient_bpm_samples', now)
             if line.startswith("#"):
+                if line.startswith("# IMU ax="):
+                    match = re.fullmatch(r"# IMU ax=(-?\d+) ay=(-?\d+) az=(-?\d+)", line)
+                    if match:
+                        self._set_acceleration(match.groups(), now)
                 self.messages.append(line)
                 return None
             fields = line.split(",")
+            if fields[0] == "A":
+                self._set_acceleration(fields[1:], now)
+                return None
             if fields[0] not in ("D", "M"):
                 return None
             try:
@@ -156,6 +183,7 @@ class State:
                         if self.measurement:
                             self.measurement["interrupted"] = True
                         self.points.clear()
+                        self.acceleration = None
                         self.metrics = {}
                         self.error = ""
                         self.invalidate_bpm('insufficient_bpm_samples', now)
@@ -306,8 +334,12 @@ class State:
             recent = [p for p in self.points if now - p[5] <= 5]
             device_hz, host_hz = sample_rates(recent)
             fresh = self.connected and now - self.last_sample_at < 1
+            acceleration = self.acceleration
+            if not self.connected or (acceleration and now - acceleration["received_at"] >= 1):
+                acceleration = None
             run = self.measurement
             return {"connected": self.connected, "fresh": fresh,
+                    "acceleration": acceleration,
                     "estimator_method": METHOD,
                     "bpm": self.bpm_snapshot(now),
                     "conversion_limits": dict(CONVERSION_LIMITS),
@@ -372,9 +404,10 @@ class Recorder:
                                     decoded = line.decode("ascii").strip()
                                 except UnicodeDecodeError:
                                     decoded = ""
-                                    self.state.invalid_frames += 1
-                                    with self.state.lock:
-                                        self.state.invalidate_bpm('recent_stream_fault', now, fault=True)
+                                    if not line.startswith((b"A,", b"# IMU ")):
+                                        with self.state.lock:
+                                            self.state.invalid_frames += 1
+                                            self.state.invalidate_bpm('recent_stream_fault', now, fault=True)
                                 point = self.state.feed(decoded, now)
                                 if point:
                                     writer.writerow((f"{now - started:.9f}", *point[:5]))
@@ -415,6 +448,7 @@ class Recorder:
         finally:
             with self.state.lock:
                 self.state.connected = False
+                self.state.acceleration = None
                 summary = self.state.snapshot(time.monotonic())
                 summary.pop("points")
             (self.directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -450,6 +484,8 @@ def main():
             path = urlsplit(self.path).path
             if path == "/":
                 return self.send(200, (ROOT / "tools/ppg_viewer.html").read_bytes(), "text/html; charset=utf-8")
+            if path in ("/ir_spectrum.js", "/imu_tilt.js"):
+                return self.send(200, (ROOT / "tools" / path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             if path == "/api/state":
                 payload = recorder.state.snapshot(time.monotonic())
                 payload.update(port=args.port, directory=str(directory))

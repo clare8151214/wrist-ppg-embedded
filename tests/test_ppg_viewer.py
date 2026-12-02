@@ -7,6 +7,73 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from ppg_viewer import State, sample_rates
 
 
+class AccelerationTests(unittest.TestCase):
+    def setUp(self):
+        self.state = State()
+        self.state.connected = True
+        self.state.feed('# PPG_START session=1', 100)
+        self.state.feed('D,1,0,10000,12000,18000', 100)
+
+    def test_signed_axes_are_independent_of_ppg_and_csv(self):
+        before = self.state.snapshot(100)
+        self.assertIsNone(before['acceleration'])
+        self.assertIsNone(self.state.feed('A,-32768,32767,0', 100))
+        after = self.state.snapshot(100)
+        axes = after['acceleration']
+        self.assertEqual(tuple(axes[key] for key in ('ax', 'ay', 'az')), (-32768, 32767, 0))
+        for key in ('points', 'received', 'seq_gaps', 'bpm', 'metrics', 'invalid_frames'):
+            self.assertEqual(after[key], before[key], key)
+        # The next optical sample still follows the original CSV schema.
+        point = self.state.feed('D,1,1,20000,12001,18001', 100.01)
+        self.assertEqual(point[:5], (1, 1, 20000, 12001, 18001))
+
+    def test_legacy_imu_console_output(self):
+        state = State()
+        state.connected = True
+        state.feed('# PPG_START session=15', 100)
+        line = '# IMU ax=56 ay=-4 az=18944'
+        self.assertIsNone(state.feed(line, 100))
+        axes = state.snapshot(100)['acceleration']
+        self.assertEqual(tuple(axes[key] for key in ('ax', 'ay', 'az')), (56, -4, 18944))
+
+    def test_malformed_axes_do_not_change_ppg(self):
+        before = self.state.snapshot(100)
+        for line in ('A,1,2', 'A,1,2,3,4', 'A,0,1,abc', 'A,32768,0,0', 'A,0,-32769,0'):
+            with self.subTest(line=line):
+                self.assertIsNone(self.state.feed(line, 100))
+                after = self.state.snapshot(100)
+                self.assertIsNone(after['acceleration'])
+                self.assertEqual(after['points'], before['points'])
+                self.assertEqual(after['bpm'], before['bpm'])
+
+    def test_old_axes_do_not_survive_stale_input_or_capture_boundaries(self):
+        self.state.feed('A,1,2,3', 100)
+        self.state.feed('D,1,1,3000000,12001,18001', 103)
+        self.assertIsNone(self.state.snapshot(103)['acceleration'])
+        self.state.feed('D,1,2,4000000,12002,18002', 104)
+        for signal in ('# PPG_STOP', '# PPG_START session=2', '# ERROR fifo_read_failed'):
+            with self.subTest(signal=signal):
+                self.state.feed('# PPG_START', 104)
+                self.state.feed('A,3,2,1', 104)
+                self.assertIsNotNone(self.state.snapshot(104)['acceleration'])
+                self.state.feed(signal, 104)
+                self.assertIsNone(self.state.snapshot(104)['acceleration'])
+
+    def test_disconnect_hides_latest_axes(self):
+        self.state.feed('A,1,2,3', 100)
+        self.state.connected = False
+        self.assertIsNone(self.state.snapshot(100)['acceleration'])
+
+    def test_stop_suppresses_buffered_samples_until_new_capture(self):
+        self.state.set_streaming(False, 100)
+        self.state.feed('A,1,2,3', 100.01)
+        self.assertIsNone(self.state.snapshot(100.01)['acceleration'])
+        self.state.set_streaming(True, 101)
+        self.assertIsNone(self.state.snapshot(101)['acceleration'])
+        self.state.feed('A,0,0,16384', 101.01)
+        self.assertEqual(self.state.snapshot(101.01)['acceleration']['az'], 16384)
+
+
 class MeasurementTests(unittest.TestCase):
     def make_run(self, hz=100, gap=False, overflow=0):
         state = State()

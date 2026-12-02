@@ -28,7 +28,11 @@ const state = {
   measurement_remaining: null, measurement_label: null, result: null,
 };
 function render() { context.input = state; vm.runInContext('render(input)', context); }
+let tiltState;
+element('imuTilt').update = value => { tiltState = value; };
+state.acceleration = {ax: -1024, ay: 0, az: 16384};
 render();
+assert.deepEqual(tiltState.acceleration, state.acceleration);
 assert.match(element('algorithm').textContent, /v2/);
 state.result = {label: 'spo2', contact_site_reported: 'finger', requested_duration_s: 30,
   rate_and_delivery_pass: true, device_delivery_hz_per_channel: 100, received_pairs: 3000,
@@ -90,5 +94,6 @@ console.log('PASS: independent BPM, stale clearing, version/domain, separate sig
   assert.equal(element('bpmvalue').textContent,'—');
   assert.match(element('bpmdetail').textContent,/舊 BPM 已清除/);
   assert.equal(vm.runInContext('latest',context),null, 'resize must not redisplay a stale cached BPM');
+  assert.equal(tiltState, null, 'network failure must clear the last board orientation');
   console.log('PASS: network failure clears live BPM');
 })().catch(error=>{console.error(error);process.exitCode=1;});

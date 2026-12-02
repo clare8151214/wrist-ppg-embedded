@@ -44,6 +44,6 @@ namespace mpu6050 {
         lastReadUs = nowUs;
         int16_t ax, ay, az;
         if (!readAcceleration(ax, ay, az)) return;
-        Serial.printf("# IMU ax=%d ay=%d az=%d\n", ax, ay, az);
+        Serial.printf("A,%d,%d,%d\n", ax, ay, az);
     }
 }
