@@ -1,0 +1,21 @@
+# W14 classification worksheet
+# Copy this file to classification.txt.
+# TODAY (Thu 17 Dec, Part C) fill ONLY these seven lines:
+#     user, setting, output, decision, intended_use, if_wrong, claim_check
+# Leave situation, significance and the other lines as they are until after
+# the regulation video (link to follow). One sentence per line. English or
+# Chinese both work.
+
+project:              Team 4 - wrist PPG system that estimates pulse rate and shows its signal quality on a computer
+intended_use:         During lab tests, wearers check the wrist PPG pulse rate estimate and signal quality on a computer and, if signal quality is poor, reposition the sensor and repeat the measurement.
+user:                 the wearer (the lab-test participant wearing the wrist PPG, who reads the display and acts on it)
+setting:              lab tests, at a desk with the laptop running the PPG viewer (not home, not a ward)
+output:               a pulse-rate estimate in BPM, shown on the computer only when the signal-quality check passes; otherwise no number ("-") and the reason (motion, low signal, saturation, suspected no contact)
+decision:             if signal quality is shown as poor, the wearer repositions the sensor and repeats the measurement; if it passes, the wearer takes the displayed pulse rate as the reading
+if_wrong:             the worse error is a missed poor-quality warning, because the wearer then accepts an unreliable pulse-rate reading as valid, whereas a false warning only costs a repeated measurement
+situation:            <critical | serious | non-serious>
+situation_because:    <why if_wrong puts the healthcare situation at that level, in N12's words>
+significance:         <treat-or-diagnose | drive | inform>
+significance_because: <why decision puts the information at that level, in N12's words>
+device_part:          <which function is software-only, and which drives or reads hardware>
+claim_check:          "pulse rate estimate quality" (now "pulse rate estimate and signal quality"), with "during lab tests", "wearers" and "on a computer" - the reading team's question-3 words, which fix who acts, where, and on what

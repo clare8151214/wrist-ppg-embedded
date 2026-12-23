@@ -1,0 +1,56 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fce3808,len:0x4bc
+load:0x403c9700,len:0xbd8
+load:0x403cc700,len:0x2a0c
+entry 0x403c98d0
+# interval_logger  button GPIO0 (on-board BOOT key)  debounce 40 ms
+# press twice, read the stopwatch, type its reading in ms, Enter
+# seq,ms columns are millis() of this board
+press,1,10132
+press,1,11839
+interval,1,1707
+pair,1,1707,1590
+press,2,15740
+press,2,19979
+interval,2,4239
+pair,2,4239,3513
+press,3,26095
+press,3,27904
+interval,3,1809
+pair,3,1809,1731
+press,4,33595
+press,4,34717
+interval,4,1122
+pair,4,1122,1220
+press,5,41709
+press,5,45146
+interval,5,3437
+pair,5,3437,3464
+press,6,52215
+press,6,54929
+interval,6,2714
+pair,6,2714,2696
+press,7,59709
+press,7,62211
+interval,7,2502
+pair,7,2502,2464
+press,8,66726
+press,8,67726
+interval,8,1000
+pair,8,1000,928
+press,9,72574
+press,9,74272
+interval,9,1698
+pair,9,1698,1704
+press,10,79629
+press,10,82528
+interval,10,2899
+pair,10,2899,2853
+press,11,91827
+press,11,94138
+interval,11,2311
+pair,11,2311,2302

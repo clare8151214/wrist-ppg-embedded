@@ -1,0 +1,13 @@
+# keyboard stopwatch: Python time.perf_counter() on the laptop, SPACE pressed by the other hand
+attempt,start_clock,keyboard_ms,board_seq,board_ms,status
+1,17:20:00,1590,1,1707,valid
+2,17:20:06,3513,2,4239,valid
+3,17:20:16,1731,3,1809,valid
+4,17:20:24,1220,4,1122,valid
+5,17:20:32,3464,5,3437,valid
+6,17:20:42,2696,6,2714,valid
+7,17:20:50,2464,7,2502,valid
+8,17:20:57,928,8,1000,valid
+9,17:21:03,1704,9,1698,valid
+10,17:21:10,2853,10,2899,valid
+11,17:21:22,2302,11,2311,valid

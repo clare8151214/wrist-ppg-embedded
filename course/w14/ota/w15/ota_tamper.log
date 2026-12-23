@@ -1,0 +1,8 @@
+=== W15 REPORT ===
+sketch               = ota
+running_before       = app1
+target_slot          = app0
+tampered             = yes
+verify               = MISMATCH
+decision             = refuse - boot partition left unchanged
+=== END ===
