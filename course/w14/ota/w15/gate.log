@@ -1,0 +1,28 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
+SPIWP:0xee
+mode:DIO, clock div:1
+load:0x3fce3808,len:0x4bc
+load:0x403c9700,len:0xbd8
+load:0x403cc700,len:0x2a0c
+entry 0x403c98d0
+
+W15 signature gate - two images, one key, two verdicts.
+-- IMG_GOOD (68 bytes)
+recomputed_tag       = 21aab8f1d0391c488970995f5edf19450757d0876ae80bad1372b9f3faf1cb33
+attached_tag         = 21aab8f1d0391c488970995f5edf19450757d0876ae80bad1372b9f3faf1cb33
+verdict              = ACCEPT
+-- IMG_TAMPERED (68 bytes)
+recomputed_tag       = 50d19eebb2bbca8357aa9d41f9f14bd13b2db59f535428e64064b1697a64a537
+attached_tag         = 21aab8f1d0391c488970995f5edf19450757d0876ae80bad1372b9f3faf1cb33
+verdict              = REFUSE
+
+=== W15 REPORT ===
+sketch               = gate
+img_good_bytes       = 68
+img_tamper_bytes     = 68
+good_verdict         = ACCEPT
+tamper_verdict       = REFUSE
+gate_ok              = yes
+=== END ===

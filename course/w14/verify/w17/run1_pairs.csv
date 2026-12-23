@@ -1,0 +1,17 @@
+# consent: none - no person measured; board vs stopwatch
+# quantity: interval between two button presses
+# device: ESP32-S3 millis(), interval_logger.cpp with BTN_PIN=0 (on-board BOOT key; no external button)
+# reference: laptop keyboard stopwatch (Python time.perf_counter, SPACE bar), pressed by the other hand at the same moments
+# source: w17/run1.log, 11 pair lines
+subject,t_s,device_ms,reference_ms
+board,1,1707,1590
+board,2,4239,3513
+board,3,1809,1731
+board,4,1122,1220
+board,5,3437,3464
+board,6,2714,2696
+board,7,2502,2464
+board,8,1000,928
+board,9,1698,1704
+board,10,2899,2853
+board,11,2311,2302

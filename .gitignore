@@ -19,3 +19,6 @@ __pycache__/
 /.vscode/
 .env
 .env.*
+
+# Course deliverables are published with their Markdown; Word and PDF stay local.
+!/course/**/*.md
