@@ -2,14 +2,80 @@
 
 使用 **ESP32-S3-DevKitC-1 + MAX30102** 擷取 Red／IR 原始 PPG，
 經 USB 傳到電腦，在本機網頁顯示波形、資料率、獨立 BPM 與 30 秒實驗血氧估算
-GY-521（MPU6050）可接在同一條 I²C 匯流排，目前用於識別與通訊檢查
+GY-521（MPU6050）與 MAX30102 共用 I²C 匯流排，提供三軸加速度與動作標記
 
-本專案採用「感測器＋開發板＋電腦」的架構，BPM 與 SpO₂ 都在電腦端計算並顯示於瀏覽器
-後續發展方向包含 OLED、IMU 動作補償、自適應 LED 控制及專案自訂 RTOS 任務
+ESP32 以最近 6 秒 IR 波形估算 BPM，搭配加速度與光學條件輸出 SQI，電腦另行計算 10 秒 IR 脈率與實驗 SpO₂
 
 > 本專案供光學感測與訊號處理的工程實驗使用
 > BPM 取自 PPG 脈搏週期，SpO₂ 採用 AC/DC 比值與參考曲線
 > 人體量測準確度及醫療應用需另做模組校正與參考儀器對照驗證
+
+## TinyML 脈率品質判定
+
+以相同的脈率候選值比較規則式 SQI、深度 5 的決策樹與 INT8 TinyMLP
+
+每秒以最近 6 秒的波形做一次判斷，將候選值與 ECG 參考值相差不超過 5 BPM 的視窗標成合格
+參考心率只用於產生標籤及計分，模型輸入來自板端光學訊號與動作紀錄
+
+| 資料集 | 判定方法 | F1 | 誤信率 | 通過率 | 通過且合格 | 通過 MAE（BPM） |
+|---|---|---:|---:|---:|---:|---:|
+| WRIST | 規則式 | 0.405 | 31.60% | 4.69% | 210 | 11.29 |
+| WRIST | 決策樹 | 0.485 | 36.98% | 6.99% | 288 | 8.79 |
+| WRIST | INT8 TinyMLP | 0.442 | 27.27% | 4.88% | 232 | 5.81 |
+| BIDMC | 規則式 | 0.955 | 4.43% | 88.22% | 21,217 | 1.24 |
+| BIDMC | 決策樹 | 0.953 | 5.38% | 89.76% | 21,373 | 1.30 |
+| BIDMC | INT8 TinyMLP | 0.965 | 4.74% | 90.71% | 21,743 | 1.22 |
+
+**WRIST 上，決策樹保留的合格讀值最多，INT8 TinyMLP 誤信率最低**
+兩種模型仍受腕部動作限制，跑步的 1,433 個視窗全部觸發共同的動作拒絕條件
+BIDMC 的規則式誤信率最低，INT8 TinyMLP 有較高通過率
+
+### 實驗設計
+
+- [WRIST](https://physionet.org/content/wrist/1.0.0/) 有 8 人、19 段紀錄，共 6,541 窗，以胸前 ECG 的 R 峰為參考
+- [BIDMC](https://physionet.org/content/bidmc/1.0.0/) 有 53 段紀錄，共 25,165 窗，以 ECG 衍生的 HR 欄位為參考，這組回放缺少腕部 IMU
+- 八折分組交叉驗證，每折保留一位 WRIST 受試者和整筆 BIDMC 紀錄，合併其他組的可訓練視窗，兩個資料集依原始頻數共同訓練、分開報告
+- 三種判定共用硬體與最低振幅檢查，動作、過期 IMU、飽和、無接觸等狀態會阻擋輸出
+- F1 的正類為誤差合格的候選，分母包含遭拒的合格候選，誤信率為通過後超差的比例，通過率為通過數除以全部視窗
+- WRIST 有 8 窗、BIDMC 有 6 窗缺候選值，計入通過率的分母，分類分數和 MAE 僅用有數值的視窗
+- 公開波形經整段振幅標準化，先前規則設計也使用過這兩組資料，結果適合開發比較，實機泛化仍待獨立資料驗證
+
+[成績表](experiments/2026-12-30-tinyml/metrics.csv) · [活動別](experiments/2026-12-30-tinyml/activity_metrics.csv) · [各組結果](experiments/2026-12-30-tinyml/group_metrics.csv) · [分折與參數](experiments/2026-12-30-tinyml/run.json)
+
+### 板端比較與重現
+
+預設韌體維持規則式控制 OLED、警示與自適應 LED，`tinyml` 比較版將特徵複本交給獨立的低優先權工作，非阻塞佇列滿時記錄掉件數
+
+```powershell
+pio run -e tinyml
+pio run -e tinyml -t upload
+pio device monitor -b 115200
+```
+
+依接線用 `i` 啟動中斷取樣或 `p` 啟動輪詢，約六秒後傳 `m` 查看最近一窗的 `rule`、`tree`、`mlp`，用 `x` 結束
+`allowed` 表示是否符合模型評估條件，`drops` 表示模型佇列掉件數
+固定 CPU 頻率下，將各模型的累積週期數除以 `eligible` 和 `cpu_mhz` 得到每次推論平均微秒數，須有至少一筆可評估視窗
+
+10 個特徵涵蓋週期性、相對振幅、候選頻率、動作比例、頻譜分量、前後段穩定度及自相關峰形
+TinyMLP 使用 10 → 16 → 8 → 1，訓練後量化為有號 8 位元權重與啟動值，偏置和累加使用 32 位元，輸出以 logit 大於零為通過
+在每折保留資料上，Python 和 C++ 的兩個分類器逐窗一致，部署檔再用全部可訓練視窗重新擬合
+
+決策樹節點陣列為 220 bytes，神經網路的權重與偏置為 396 bytes
+ESP32-S3 同時加入兩個模型與比較任務後，編譯統計增加 3,868 bytes Flash 和 104 bytes 靜態 RAM
+執行時的工作堆疊與佇列另計，板端延遲、整體耗能與四位組員的同步心率仍待實測
+
+本機重現環境為 Python 3.9、NumPy 1.21.5、scikit-learn 1.0.2、WFDB 4.1.2、g++ 與 curl
+以下指令會下載並檢查公開資料，重新訓練後將匯出檔寫入指定位置，資料保留在本機
+
+```powershell
+New-Item -ItemType Directory -Force -Path logs/tinyml
+g++ -std=c++11 -O2 -DSQI_TINYML=1 -Ifirmware/include tests/pulse_quality_native.cpp firmware/src/pulse_quality.cpp -o logs/tinyml/features.exe
+python tools/h23/wrist.py logs/tinyml/wrist logs/tinyml/features.exe logs/tinyml/cache
+python tools/h23/bidmc.py logs/tinyml/bidmc logs/tinyml/features.exe logs/tinyml/cache
+python tools/tinyml/train.py logs/tinyml/cache logs/tinyml/results --header logs/tinyml/sqi_models.h
+```
+
+資料引用　[Jarchi 與 Casson](https://doi.org/10.3390/data2010001) · [Pimentel 等人](https://doi.org/10.1109/TBME.2016.2613124) · [PhysioNet](https://doi.org/10.1038/s44360-026-00096-z)
 
 ## 功能概覽
 
@@ -18,7 +84,8 @@ GY-521（MPU6050）可接在同一條 I²C 匯流排，目前用於識別與通�
 | 原始波形 | 同時顯示 Red／IR 的 18-bit ADC 原始碼，保留 DC，縱軸自動縮放 |
 | 資料率 | 感測器設定為每通道 100 Hz，畫面依實收樣本另外計算實測資料率 |
 | 傳輸檢查 | 追蹤 I²C 錯誤、FIFO 溢位、遺失樣本下限、序號缺漏與外光溢位事件 |
-| 即時 BPM | 使用最近約 10 秒的 IR 資料，每秒更新，脈率與血氧各自執行品質判定 |
+| 板上 BPM 與 SQI | 每 100 對更新，回報有效脈率、動作、低訊號、飽和、疑似無接觸或 IMU 資料過期，連續無效達 3 秒觸發 GPIO7 警示 |
+| 電腦端 BPM | 使用最近約 10 秒的 IR 資料，每秒更新，脈率與血氧各自執行品質判定 |
 | 30 秒記錄 | 可保存原始腕部記錄，完成後另計算獨立 BPM 摘要 |
 | 實驗 SpO₂ | 接觸穩定檢查通過後，記錄完整 30 秒，分開顯示波形品質與換算資格 |
 | 本機保存 | 自動保存 CSV、序列紀錄、BPM 分析紀錄及量測結果 JSON |
@@ -28,7 +95,9 @@ GY-521（MPU6050）可接在同一條 I²C 匯流排，目前用於識別與通�
 ```mermaid
 flowchart LR
     MAX["MAX30102<br/>Red / IR FIFO"] -->|"I²C：GPIO8 / GPIO9"| MCU["ESP32-S3<br/>擷取、序號、錯誤計數"]
-    IMU["GY-521 / MPU6050<br/>選用：識別檢查"] -.->|"共用 I²C"| MCU
+    IMU["GY-521 / MPU6050<br/>三軸加速度"] -->|"共用 I²C"| MCU
+    MCU --> SIG["處理佇列 → 板上 BPM 和 SQI"]
+    SIG --> OUT["GPIO7 警示 · Wire1 OLED"]
     MCU -->|"USB UART：115200 baud"| READER["Python 串列讀取執行緒"]
     READER --> STATE["State<br/>樣本緩衝與量測狀態"]
     READER --> FILES["logs/<br/>CSV、JSON、JSONL"]
@@ -55,11 +124,15 @@ wrist-ppg-embedded/
 ├── firmware/
 │   ├── include/board_config.h      腳位、I²C 位址與 MAX30102 設定
 │   ├── include/ppg_stream.h        原始串流介面
-│   ├── src/main.cpp               啟動、s/v/p/x 序列命令與識別檢查
+│   ├── src/main.cpp               擷取模式、負載命令與識別檢查
+│   ├── src/board_signal.cpp       處理佇列、樣本年齡統計與實體輸出
+│   ├── src/pulse_quality.cpp      IR 自相關、品質規則與 3 秒警示
+│   ├── src/capture_log.cpp        記錄佇列、UART 批次輸出與實驗負載
 │   └── src/ppg_stream.cpp         MAX30102 設定、FIFO 讀取與錯誤處理
 ├── tools/
 │   ├── requirements.txt           顯示服務的 Python 依賴：pyserial
 │   ├── ppg_viewer.py              串列接收、量測狀態、檔案記錄與 HTTP API
+│   ├── integrated_bench.py        固定負載對照、600 秒記錄及逐筆完整性核對
 │   ├── ppg_viewer.html            網頁介面、Canvas 波形與按鈕
 │   ├── ppg_signal.py              濾波、局部基線、週期性與雜訊分析
 │   ├── bpm_estimator.py           獨立 IR 脈率與 30 秒脈率摘要
@@ -95,8 +168,13 @@ GY-521 為選用配件，PPG 擷取可由 MAX30102 獨立運作
 | GPIO9（板上標示 9） | SCL | SCL |
 
 兩塊模組共地，SDA 接同一個節點，SCL 接另一個節點，GPIO 編號依板上絲印辨認
+GY-521 也可改接獨立腳位，SDA 接 GPIO17，SCL 接 GPIO18，免去在麵包板上與 MAX30102 共用節點，韌體會先偵測這組腳位，沒有回應時才使用共用匯流排
+3V3 針腳不夠時，GY-521 的 VCC 可接 GPIO16，韌體開機後會讓這支腳維持 3.3 V 輸出
 MAX30102 位址為 `0x57`，MPU6050 的 AD0 接地時使用 `0x68`
-MAX30102 INT 與 GY-521 的 INT、XDA、XCL 保持留空，GPIO6／GPIO7 為程式中的預留腳位
+四線模式使用 `p`，有相容邏輯電位的 MAX30102 INT 接至 GPIO6 後可使用中斷模式 `i`
+警示會點亮開發板內建的 RGB LED（紅色，GPIO48，v1.1 板為 GPIO38，於 `board_config.h` 設定），也可另接外部 LED：GPIO7 經 1 kΩ 電阻接陽極，陰極接地
+3V3 相容的 SSD1306 128×64 使用另一條 I²C 匯流排，SDA 接 GPIO4，SCL 接 GPIO5，程式於開機偵測 0x3C 與 0x3D
+SD 測試使用 3V3 相容的 SPI 模組，CS 接 GPIO10，MOSI 接 GPIO11，SCK 接 GPIO12，MISO 接 GPIO13，所有模組共地
 
 接好後使用開發板的 **COM／USB-to-UART 插座**，本版的 Upload 與串流走 UART，
 請依板上標示辨認並選擇 COM／USB-to-UART 插座
@@ -194,7 +272,7 @@ $BoardPort = 'COM6'
 3) 約 10 秒資料後，獨立 BPM 開始每秒判定，只有 IR 品質通過時才顯示數值
 4) 若顯示「—」，查看拒絕原因，調整接觸後等待新的分析窗
 
-BPM 方法為 `ir_interval_bpm_v1`：用 IR 脈搏間隔，配合週期性、雜訊、漂移與間隔一致性檢查，
+電腦端 BPM 方法為 `ir_interval_bpm_v1`，用 IR 脈搏間隔，配合週期性、雜訊、漂移與間隔一致性檢查，
 目前報告範圍為 40～180 BPM，IR 脈搏品質通過即可輸出獨立脈率
 傳輸故障、IR 品質檢查失敗、停止或資料過期時會清除即時舊值
 
@@ -246,7 +324,7 @@ host_elapsed_s,session,seq,read_elapsed_us,red_raw,ir_raw
 
 `host_elapsed_s` 是電腦接收時間，`read_elapsed_us` 是裝置 FIFO 讀取完成時間
 分析時間軸以 FIFO 讀取時間為依據，`red_raw`／`ir_raw` 單位是原始 ADC 碼
-序列中的 `D,...` 為樣本、`M,...` 為裝置計數、`# ...` 為狀態訊息
+序列中的 `D` 為 Red／IR 樣本、`A` 為加速度、`M` 為裝置計數、`Q` 為記錄佇列統計、`T` 為中斷與處理統計、`S` 為板上 SQI 與警示、`H` 為結束時的樣本年齡直方圖
 
 | API | 用途 |
 |---|---|
@@ -264,6 +342,25 @@ host_elapsed_s,session,seq,read_elapsed_us,red_raw,ir_raw
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8765/api/bpm
 ```
+
+## 板上排程實驗
+
+`b` 讓同一個迴圈處理感測、運算、顯示與記錄，`p` 讓四線板以輪詢讀 FIFO，分派運算與記錄到兩個各 128 筆的佇列，`i` 讓 GPIO6 下降沿喚醒感測任務
+連接 INT 時可用 `ppg_viewer.py --port COM5 --interrupt` 啟動顯示服務，四線接法使用預設模式
+
+關閉占用序列埠的顯示服務後，以下兩條命令可分別測現有四線配置與含 INT、SD 的配置
+每次建立獨立輸出目錄，同一目錄可續跑已完成的相同設定
+
+```powershell
+& $PpgPython tools/integrated_bench.py --port COM5 --output logs/four-wire --acceptance queued-poll --modes inline queued-poll --loads idle 100ms 300ms 500ms cpu
+& $PpgPython tools/integrated_bench.py --port COM5 --output logs/wired-int --acceptance irq --modes inline irq --loads idle 100ms 300ms 500ms sd cpu
+```
+
+每種負載每種模式各記錄 120 秒、重複三次，於第 5 秒開始每 10 秒注入一次
+SD 校準會在實卡的 `/ppg-h1.bin` 附加 64 塊資料，每塊 4096 bytes 並執行 flush，測試時回報實寫時間並重現已量到的最長停頓
+`results.json` 包含每次記錄的樣本數、實測 Hz、FIFO 遺失下限、兩個佇列各自的 drop 與樣本年齡分位數
+樣本年齡估算依據同批 FIFO 內的位置、10 ms 公稱週期與處理任務開始時間，分位數採 1 ms 分箱，最大值保留微秒
+壓力實驗出現溢位時會標記丟棄的 FIFO 並重啟品質視窗，600 秒驗收遇到資料遺失即停止
 
 ## 測試與開發
 

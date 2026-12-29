@@ -75,7 +75,34 @@ class AccelerationTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
-    def make_run(self, hz=100, gap=False, overflow=0):
+    def test_scheduling_counters_follow_their_own_session(self):
+        state = State()
+        state.feed('M,1,100,1000000,0,0,0,1,0', 1.0)
+        self.assertIsNone(state.snapshot(1.0)['scheduling'])  # Legacy firmware.
+        state.feed('Q,1,0,75,4000,499000', 1.0)
+        self.assertEqual(state.snapshot(1.0)['scheduling']['log_queue_peak'], 75)
+        state.feed('# PPG_START session=2', 2.0)
+        state.feed('M,2,100,1000000,0,0,0,1,0', 3.0)
+        state.feed('Q,1,1,128,4200,510000', 3.0)
+        self.assertIsNone(state.snapshot(3.0)['scheduling'])
+
+    def test_board_quality_expires_and_invalid_state_clears_bpm(self):
+        s=State()
+        s.connected=True
+        s.feed("D,1,0,10000,80000,90000",1.0)
+        s.feed("M,1,100,1000000,0,0,0,1,0",1.0)
+        s.feed("S,1,1000000,VALID,72.0,0.91,0,0,100.0",1.0)
+        self.assertEqual(s.snapshot(1.0)["board_quality"]["bpm"],72)
+        s.feed("D,1,1,20000,80000,90000",4.1)
+        s.feed("S,1,1000000,VALID,72.0,0.91,0,0,100.0",4.1)
+        self.assertIsNone(s.snapshot(4.1)["board_quality"])
+        s.feed("S,1,2000000,NO_CONTACT,0,0,1,0,100.0",4.2)
+        self.assertIsNone(s.snapshot(4.2)["board_quality"]["bpm"])
+        self.assertTrue(s.snapshot(4.2)["board_quality"]["alert"])
+        s.feed("# PPG_STOP",4.3)
+        self.assertIsNone(s.snapshot(4.3)["board_quality"])
+
+    def make_run(self, hz=100, gap=False, overflow=0, log_drops=None):
         state = State()
         state.connected = True
         state.feed('D,1,0,10000,12000,18000', 100.0)
@@ -85,8 +112,15 @@ class MeasurementTests(unittest.TestCase):
             seq = i + (1 if gap and i > hz else 0)
             state.feed(f'D,1,{seq},{10000 + round(i*1e6/hz)},12000,18000', 100+i/hz)
         state.feed(f'M,1,{30*hz+1},30010000,0,{overflow},{overflow},1,0', 130.0)
+        if log_drops is not None:
+            state.feed(f'Q,1,{log_drops},128,4200,499000', 130.0)
         state.finish_due(130.0)
         return state
+
+    def test_log_queue_drop_fails_delivery_even_with_contiguous_optical_data(self):
+        state = self.make_run(log_drops=1)
+        self.assertFalse(state.result['checks']['no_log_queue_drop'])
+        self.assertFalse(state.result['rate_and_delivery_pass'])
 
     def test_live_100_hz_and_metrics_frame(self):
         state = self.make_run()

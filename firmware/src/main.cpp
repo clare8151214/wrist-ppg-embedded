@@ -2,11 +2,15 @@
 #include <Wire.h>
 
 #include "board_config.h"
+#include "sqi_shadow.h"
+#include "capture_log.h"
+#include "led_control.h"
 #include "ppg_stream.h"
 #include "mpu6050.h"
 
 namespace {
 bool sensorBusReady = false;
+bool loggerReady = false;
 
 bool checkIdleLines() {
   const int sda = digitalRead(board_config::kSensorSda);
@@ -50,6 +54,11 @@ void scanSensorBus() {
     }
     Serial.println();
   }
+  if (mpu6050::onDedicatedBus()) {
+    ++found;
+    Serial.printf("  I2C ACK on IMU pins SDA=GPIO%u SCL=GPIO%u (possible MPU6050)\n",
+                  board_config::kImuSda, board_config::kImuScl);
+  }
   Serial.printf("Scan complete: %u address(es) acknowledged.\n", found);
   Serial.println("An ACK identifies an address, not a verified sensor model.");
 }
@@ -61,13 +70,21 @@ bool checkRegister(const char *label, uint8_t address, uint8_t reg,
   unsigned int readErrors = 0;
   int firstValue = -1;
   for (unsigned int i = 0; i < attempts; ++i) {
-    Wire.beginTransmission(address);
-    Wire.write(reg);
-    if (Wire.endTransmission(false) != 0 ||
-        Wire.requestFrom(address, static_cast<size_t>(1), true) != 1) {
+    uint8_t byte = 0;
+    bool ok;
+    if (address == board_config::kMax30102Address) {
+      Wire.beginTransmission(address);
+      Wire.write(reg);
+      ok = Wire.endTransmission(false) == 0 &&
+           Wire.requestFrom(address, static_cast<size_t>(1), true) == 1;
+      if (ok) byte = Wire.read();
+    } else {
+      ok = mpu6050::readRegister(address, reg, byte);
+    }
+    if (!ok) {
       ++readErrors;
     } else {
-      const int value = Wire.read();
+      const int value = byte;
       if (firstValue < 0) {
         firstValue = value;
       }
@@ -103,6 +120,12 @@ void verifySensorLinks() {
                 static_cast<unsigned long>(board_config::kSensorI2cHz));
   const bool ppg = checkRegister("MAX3010x_PART_ID", board_config::kMax30102Address,
                                  0xFF, 0x15);
+  if (mpu6050::onDedicatedBus()) {
+    Serial.printf("imu_bus=dedicated sda=%u scl=%u\n", board_config::kImuSda,
+                  board_config::kImuScl);
+  } else {
+    Serial.println("imu_bus=shared");
+  }
   const bool imu = checkRegister("MPU6050_WHO_AM_I", board_config::kMpu6050Address,
                                  0x75, 0x68);
   bool alternateImu = false;
@@ -135,10 +158,23 @@ void setup() {
     Serial.println("Sensor I2C initialization failed.");
   }
   Wire.setTimeOut(50);
+  mpu6050::init();
+  loggerReady = capture_log::init() && led_control::init() && board_signal::init();
+#if SQI_TINYML
+  loggerReady = loggerReady && sqi_shadow::init();
+  Serial.println("# SQI_SHADOW enabled; m prints the latest comparison and cycle counters");
+#endif
+  if (!loggerReady) Serial.println("# ERROR log_task_initialization_failed");
+  // With an OLED attached, the first transaction on the sensor bus after boot goes
+  // unanswered (seen 5 of 5 resets). Spend that one here on an address probe.
+  Wire.beginTransmission(board_config::kMax30102Address);
+  Serial.printf("# SENSOR_BUS_WARMUP status=%u\n", Wire.endTransmission());
   Serial.println("Send s to scan the bus after wiring and supply are checked.");
   Serial.println("Send v to read sensor identification registers (no sensor configuration writes).");
   Serial.println("Send p to start raw Red/IR capture; x to stop and shut down LEDs.");
+  Serial.println("p: four-wire queued polling; i: GPIO6 data-ready IRQ; b: inline polling; x: stop");
   Serial.println("Commands s/v stop capture before diagnostics. PC viewer starts capture with p.");
+  Serial.println("LED drive: f fixed Red+IR (default), r fixed IR, a adaptive IR, z dark calibration");
 }
 void stopSensors() {
     ppg_stream::stop();
@@ -148,24 +184,49 @@ void stopSensors() {
 void loop() {
   if (Serial.available() > 0) {
     const int command = Serial.read();
+#if SQI_TINYML
+    if (command == 'm') sqi_shadow::print();
+    else
+#endif
     if (command == 's' || command == 'S') {
       stopSensors();
       scanSensorBus();
     } else if (command == 'v' || command == 'V') {
       stopSensors();
       verifySensorLinks();
-    } else if ((command == 'p' || command == 'P') && sensorBusReady) {
+    } else if ((command == 'p' || command == 'P' || command == 'b' || command == 'B' || command == 'i')
+               && sensorBusReady && loggerReady) {
+      if (ppg_stream::active()) stopSensors();
       if (checkIdleLines()) {
         mpu6050::start();
-        ppg_stream::start();
+        if (!ppg_stream::start(command != 'b' && command != 'B',command == 'i')) mpu6050::stop();
       }
+    } else if ((command == 'j' || command == 'J') && ppg_stream::active()) {
+      capture_log::injectStall();
+    } else if (ppg_stream::active() && (command == '1' || command == '3')) {
+      capture_log::injectStall(command == '1' ? 100 : 300);
+    } else if (ppg_stream::active() && command == 'c') {
+      capture_log::injectStall(0,true);
+    } else if (ppg_stream::active() && command == 'e') {
+      ppg_stream::enableBenchRecovery();
+      Serial.println("# BENCH_RECOVERY enabled");
+    } else if (!ppg_stream::active() && command == 'k') {
+      capture_log::calibrateSd();
+    } else if (ppg_stream::active() && command == 'd') {
+      capture_log::injectSd();
+    } else if (command == 'f' || command == 'r' || command == 'a' || command == 'z') {
+      led_control::select(command == 'z' ? led_policy::Mode::Dark : command == 'f' ? led_policy::Mode::Fixed :
+                          command == 'r' ? led_policy::Mode::IrOnly : led_policy::Mode::Adaptive);
     } else if (command == 'x' || command == 'X') {
       stopSensors();
     }
   }
-  ppg_stream::service();
   if (ppg_stream::active()) {
-    mpu6050::service();
+    ppg_stream::service();
+    if (ppg_stream::active()) {
+      mpu6050::service();
+      board_signal::serviceDisplay();
+    } else mpu6050::stop();
   }
   delay(1);
 }

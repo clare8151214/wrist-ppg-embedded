@@ -26,8 +26,10 @@
 <div class="card"><div class="label">I²C 讀取錯誤</div><div class="value" id="errors">0</div><div class="detail" id="gaps">序號缺漏 0 · 格式錯誤 0</div></div>
 <div class="card"><div class="label">FIFO 遺失樣本</div><div class="value" id="lost">0</div><div class="detail" id="overflow">溢位事件 0</div></div>
 </section>
+<div class="detail" id="scheduling" hidden></div>
+<section class="estimate"><div class="estimatehead"><h2>ESP32 板上脈率與訊號品質</h2><span class="controlslabel">6 秒 IR 與動作檢查</span></div><div class="estimatebody"><span class="estimatevalue" id="boardBpm">—</span> BPM</div><div id="boardQuality" class="reason">等待板上判定</div></section>
 <section class="estimate">
-<div class="estimatehead"><h2>即時脈率（BPM）</h2><span class="controlslabel">IR · 最近 10 秒 · 每秒更新</span></div>
+<div class="estimatehead"><h2>電腦端即時脈率（BPM）</h2><span class="controlslabel">IR · 最近 10 秒 · 每秒更新</span></div>
 <div class="estimatebody"><span class="estimatevalue" id="bpmvalue">—</span><span>BPM</span><span id="bpmstatus">等待脈搏資料</span></div>
 <div id="bpmdetail" class="reason">開始串流後自動分析，不需要啟動血氧量測。</div>
 <div id="capturebpm" class="reason" hidden></div>
@@ -100,6 +102,13 @@ function render(s){
  $('samples').textContent=s.received.toLocaleString();$('errors').textContent=m.i2c_errors??0;
  $('gaps').textContent=`序號缺漏 ${s.seq_gaps} · 格式錯誤 ${s.invalid_frames}`;
  $('lost').textContent=(m.lost_lower_bound??0)+((m.lost_lower_bound??0)>=31?'＋':'');$('overflow').textContent='溢位事件 '+(m.overflow_events??0);
+ const board=s.board_quality;
+ const names={IDLE:'待機',WARMUP:'暖機中',VALID:'訊號合格',MOTION:'動作干擾',LOW_SIGNAL:'脈動偏弱或週期不穩',SATURATED:'訊號飽和',NO_CONTACT:'疑似無接觸',IMU_STALE:'加速度資料過期'};
+ $('boardBpm').textContent=valid&&Number.isFinite(board?.bpm)?board.bpm.toFixed(1):'—';
+ $('boardQuality').textContent=valid&&board?(names[board.state]||board.state)+(board.alert?' · 已觸發 3 秒警示':''):'等待板上判定';
+ const q=s.scheduling;
+ $('scheduling').hidden=!q;
+ if(q) $('scheduling').textContent=`本次擷取 · 記錄佇列峰值 ${q.log_queue_peak} 筆 · 入列失敗 ${q.log_queue_drops} 筆 · FIFO 最長輪詢間隔 ${fmt(q.max_fifo_poll_gap_us/1000)} ms · PPG 最長記錄等待 ${fmt(q.max_ppg_log_wait_us/1000)} ms`;
  $('error').textContent=s.error||((m.alc_events??0)>0?'環境光補償曾超出範圍，請遮光並重新擷取。':'');
  const bpm=s.bpm,bpmGood=!!(bpm?.valid&&s.fresh&&!s.error&&Number.isFinite(bpm.bpm)&&bpm.age_seconds<=2);
  $('bpmvalue').textContent=bpmGood?bpm.bpm.toFixed(1):'—';
@@ -159,7 +168,7 @@ $('wrist').onclick=()=>command('/api/measure/wrist');$('start').onclick=()=>comm
 $('spo2button').onclick=()=>command('/api/measure/spo2/'+$('site').value);
 $('close').onclick=()=>command('/api/shutdown');
 $('span').onchange=()=>{if(latest)render(latest)};window.addEventListener('resize',()=>{if(latest)render(latest)});
-async function poll(){if(pending)return;pending=true;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1500);try{const r=await fetch('/api/state',{signal:controller.signal});if(!r.ok)throw Error(r.statusText);render(await r.json());}catch(e){latest=null;$('irspectrum').update?.(null);$('imuTilt').update?.(null);$('status').textContent='顯示器未連線';$('status').className='badge bad';$('error').textContent='請啟動 ppg_viewer.py：'+e.message;$('bpmvalue').textContent='—';$('bpmstatus').textContent='顯示器未連線';$('bpmdetail').textContent='未收到更新，舊 BPM 已清除。';}finally{clearTimeout(timer);pending=false;}}
+async function poll(){if(pending)return;pending=true;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1500);try{const r=await fetch('/api/state',{signal:controller.signal});if(!r.ok)throw Error(r.statusText);render(await r.json());}catch(e){latest=null;$('boardBpm').textContent='—';$('boardQuality').textContent='等待裝置連線';$('irspectrum').update?.(null);$('imuTilt').update?.(null);$('status').textContent='顯示器未連線';$('status').className='badge bad';$('error').textContent='請啟動 ppg_viewer.py：'+e.message;$('bpmvalue').textContent='—';$('bpmstatus').textContent='顯示器未連線';$('bpmdetail').textContent='未收到更新，舊 BPM 已清除。';}finally{clearTimeout(timer);pending=false;}}
 poll();setInterval(poll,200);
 </script>
 </html>

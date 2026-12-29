@@ -1,0 +1,156 @@
+{
+  "seed": 3301,
+  "numpy": "1.21.5",
+  "sklearn": "1.0.2",
+  "features": [
+    "periodicity",
+    "log_relative_rms",
+    "candidate_rate",
+    "motion_fraction",
+    "fundamental",
+    "second_harmonic",
+    "fast_fundamental",
+    "weaker_half",
+    "half_difference",
+    "acf_curvature"
+  ],
+  "label": "absolute error <= 5 BPM",
+  "folds": [
+    {
+      "fold": 1,
+      "train": 23042,
+      "test": 5041,
+      "held_out": [
+        "BIDMC/bidmc_01",
+        "BIDMC/bidmc_09",
+        "BIDMC/bidmc_17",
+        "BIDMC/bidmc_25",
+        "BIDMC/bidmc_33",
+        "BIDMC/bidmc_41",
+        "BIDMC/bidmc_49",
+        "WRIST/s1"
+      ],
+      "iterations": 108
+    },
+    {
+      "fold": 2,
+      "train": 23107,
+      "test": 4420,
+      "held_out": [
+        "BIDMC/bidmc_02",
+        "BIDMC/bidmc_10",
+        "BIDMC/bidmc_18",
+        "BIDMC/bidmc_26",
+        "BIDMC/bidmc_34",
+        "BIDMC/bidmc_42",
+        "BIDMC/bidmc_50",
+        "WRIST/s2"
+      ],
+      "iterations": 71
+    },
+    {
+      "fold": 3,
+      "train": 23588,
+      "test": 4452,
+      "held_out": [
+        "BIDMC/bidmc_03",
+        "BIDMC/bidmc_11",
+        "BIDMC/bidmc_19",
+        "BIDMC/bidmc_27",
+        "BIDMC/bidmc_35",
+        "BIDMC/bidmc_43",
+        "BIDMC/bidmc_51",
+        "WRIST/s3"
+      ],
+      "iterations": 59
+    },
+    {
+      "fold": 4,
+      "train": 23798,
+      "test": 3606,
+      "held_out": [
+        "BIDMC/bidmc_04",
+        "BIDMC/bidmc_12",
+        "BIDMC/bidmc_20",
+        "BIDMC/bidmc_28",
+        "BIDMC/bidmc_36",
+        "BIDMC/bidmc_44",
+        "BIDMC/bidmc_52",
+        "WRIST/s4"
+      ],
+      "iterations": 81
+    },
+    {
+      "fold": 5,
+      "train": 23581,
+      "test": 3873,
+      "held_out": [
+        "BIDMC/bidmc_05",
+        "BIDMC/bidmc_13",
+        "BIDMC/bidmc_21",
+        "BIDMC/bidmc_29",
+        "BIDMC/bidmc_37",
+        "BIDMC/bidmc_45",
+        "BIDMC/bidmc_53",
+        "WRIST/s5"
+      ],
+      "iterations": 58
+    },
+    {
+      "fold": 6,
+      "train": 24175,
+      "test": 3753,
+      "held_out": [
+        "BIDMC/bidmc_06",
+        "BIDMC/bidmc_14",
+        "BIDMC/bidmc_22",
+        "BIDMC/bidmc_30",
+        "BIDMC/bidmc_38",
+        "BIDMC/bidmc_46",
+        "WRIST/s6"
+      ],
+      "iterations": 71
+    },
+    {
+      "fold": 7,
+      "train": 24269,
+      "test": 3496,
+      "held_out": [
+        "BIDMC/bidmc_07",
+        "BIDMC/bidmc_15",
+        "BIDMC/bidmc_23",
+        "BIDMC/bidmc_31",
+        "BIDMC/bidmc_39",
+        "BIDMC/bidmc_47",
+        "WRIST/s8"
+      ],
+      "iterations": 87
+    },
+    {
+      "fold": 8,
+      "train": 24273,
+      "test": 3065,
+      "held_out": [
+        "BIDMC/bidmc_08",
+        "BIDMC/bidmc_16",
+        "BIDMC/bidmc_24",
+        "BIDMC/bidmc_32",
+        "BIDMC/bidmc_40",
+        "BIDMC/bidmc_48",
+        "WRIST/s9"
+      ],
+      "iterations": 70
+    }
+  ],
+  "paired_windows": 31706,
+  "gate_eligible": 27119,
+  "native_verified_oof": 31706,
+  "native_verified_refit": 31706,
+  "float_int8_changed_eligible": 139,
+  "header_sha256": "a8ce770bd8c046e16dbe13a3f56ee290cd45ec24f93bc1af509977759ca39a52",
+  "final_tree_nodes": 55,
+  "tree_data_bytes": 220,
+  "mlp_data_bytes": 396,
+  "final_iterations": 88,
+  "versions": "H2 period selection, 10 Q7 features, depth 5 tree, 10x16x8x1 ReLU signed INT8"
+}

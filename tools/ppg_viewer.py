@@ -12,6 +12,7 @@ import csv
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 from pathlib import Path
 import queue
 import re
@@ -29,6 +30,11 @@ from bpm_estimator import (METHOD as BPM_METHOD, WINDOW_SECONDS as BPM_WINDOW_SE
 ROOT = Path(__file__).resolve().parents[1]
 METRIC_KEYS = ("session", "samples", "elapsed_us", "i2c_errors", "overflow_events",
                "lost_lower_bound", "max_backlog", "alc_events")
+SCHEDULING_KEYS = ("session", "log_queue_drops", "log_queue_peak", "max_fifo_poll_gap_us",
+                   "max_ppg_log_wait_us")
+PROCESS_KEYS = ("session", "irq_wakes", "irq_timeouts", "processed", "proc_drops", "proc_peak",
+                "age_p50_us", "age_p95_us", "age_p99_us", "age_max_us")
+BOARD_STATES = {"IDLE", "WARMUP", "VALID", "MOTION", "LOW_SIGNAL", "SATURATED", "NO_CONTACT", "IMU_STALE"}
 STABILITY_TIMEOUT_S = 30
 STABILITY_PASSES = 3
 
@@ -52,6 +58,7 @@ class State:
         self.points = deque(maxlen=2500)  # session, seq, read_us, red, ir, host_mono
         self._reset_acceleration(enabled=True)
         self.metrics = {}
+        self.scheduling = {}
         self.metric_time = 0.0
         self.messages = deque(maxlen=8)
         self.received = 0
@@ -115,6 +122,9 @@ class State:
         return result
 
     def _reset_acceleration(self, enabled):
+        self.board_quality = None
+        self.processing = {}
+        self.board_updated = 0.0
         self.accept_acceleration = enabled
         self.acceleration = None
 
@@ -140,6 +150,7 @@ class State:
                 self.bpm_paused = True
                 self.invalidate_bpm('stream_stopped', now)
             if line.startswith("# PPG_START"):
+                self.scheduling = {}
                 self._reset_acceleration(enabled=True)
                 self.bpm_paused = False
                 self.invalidate_bpm('insufficient_bpm_samples', now)
@@ -154,16 +165,50 @@ class State:
             if fields[0] == "A":
                 self._set_acceleration(fields[1:], now)
                 return None
-            if fields[0] not in ("D", "M"):
+            if fields[0] not in ("D", "M", "Q", "T", "S"):
                 return None
             try:
-                if fields[0] == "M":
+                if fields[0] == "T":
+                    if len(fields) != 1 + len(PROCESS_KEYS):
+                        raise ValueError("processing field count")
+                    values = tuple(map(int, fields[1:]))
+                    if min(values) < 0:
+                        raise ValueError("negative processing metric")
+                    if self.accept_acceleration and values[0] == self.metrics.get("session"):
+                        self.processing = dict(zip(PROCESS_KEYS, values))
+                    return None
+                if fields[0] == "S":
                     if len(fields) != 9:
+                        raise ValueError("quality field count")
+                    session, tick = map(int, fields[1:3])
+                    reason = fields[3]
+                    bpm, periodicity, hz = map(float, (fields[4], fields[5], fields[8]))
+                    alert, oled = map(int, fields[6:8])
+                    if (reason not in BOARD_STATES or tick < 0 or alert not in (0, 1) or oled not in (0, 1)
+                            or not all(math.isfinite(x) for x in (bpm, periodicity, hz))
+                            or hz < 0 or not 0 <= periodicity <= 1 or (reason == "VALID" and bpm <= 0)):
+                        raise ValueError("invalid quality frame")
+                    if self.accept_acceleration and session == self.metrics.get("session"):
+                        if self.board_quality is None or tick > self.board_quality["decision_us"]:
+                            self.board_updated = now
+                            self.board_quality = dict(session=session, decision_us=tick, state=reason,
+                                                      bpm=bpm if reason == "VALID" else None, periodicity=periodicity,
+                                                      hz=hz, alert=bool(alert), oled=bool(oled))
+                    return None
+                if fields[0] in ("M", "Q"):
+                    keys = METRIC_KEYS if fields[0] == "M" else SCHEDULING_KEYS
+                    if len(fields) != len(keys) + 1:
                         raise ValueError("metric field count")
                     values = [int(x) for x in fields[1:]]
                     if any(x < 0 for x in values):
                         raise ValueError("negative metric")
-                    incoming = dict(zip(METRIC_KEYS, values))
+                    incoming = dict(zip(keys, values))
+                    if fields[0] == "Q":
+                        if incoming["session"] == self.metrics.get("session"):
+                            self.scheduling = incoming
+                        return None
+                    if incoming["session"] != self.scheduling.get("session"):
+                        self.scheduling = {}
                     if self.metrics.get('session') == incoming['session'] and any(
                             incoming[k] > self.metrics.get(k, 0)
                             for k in ('i2c_errors', 'overflow_events', 'lost_lower_bound', 'alc_events')):
@@ -185,6 +230,7 @@ class State:
                         self.points.clear()
                         self.acceleration = None
                         self.metrics = {}
+                        self.scheduling = {}
                         self.error = ""
                         self.invalidate_bpm('insufficient_bpm_samples', now)
                     elif seq != previous[1] + 1:
@@ -290,6 +336,11 @@ class State:
                 "no_stream_error": not self.error,
                 "connected": self.connected,
             }
+            if self.scheduling:
+                # Firmware ends the capture at the first failed enqueue.
+                checks["no_log_queue_drop"] = self.scheduling["log_queue_drops"] == 0
+            if self.processing:
+                checks["no_processing_queue_drop"] = self.processing["proc_drops"] == 0
             channels = {}
             for name, col in (("red", 3), ("ir", 4)):
                 values = [p[col] for p in points]
@@ -310,6 +361,7 @@ class State:
                 "device_delivery_hz_per_channel": device_hz,
                 "host_delivery_hz_per_channel": host_hz,
                 "sequence_gaps": gaps, "invalid_frames": invalid,
+                "session_scheduling": dict(self.scheduling) or None,
                 "counter_deltas": counters, "channels": channels,
                 "first_session_seq_read_us": list(points[0][:3]) if points else None,
                 "last_session_seq_read_us": list(points[-1][:3]) if points else None,
@@ -340,6 +392,8 @@ class State:
             run = self.measurement
             return {"connected": self.connected, "fresh": fresh,
                     "acceleration": acceleration,
+                    "board_quality": self.board_quality if fresh and not self.error and now - self.board_updated < 2.5 else None,
+                    "processing": dict(self.processing) or None,
                     "estimator_method": METHOD,
                     "bpm": self.bpm_snapshot(now),
                     "conversion_limits": dict(CONVERSION_LIMITS),
@@ -348,6 +402,7 @@ class State:
                     "host_hz": host_hz if fresh else None,
                     "window_seconds": recent[-1][5] - recent[0][5] if len(recent) > 1 else 0,
                     "received": self.received, "seq_gaps": self.seq_gaps,
+                    "scheduling": dict(self.scheduling) or None,
                     "invalid_frames": self.invalid_frames, "metrics": self.metrics,
                     "error": self.error, "messages": list(self.messages),
                     "points": [list(p[:5]) for p in self.points],
@@ -363,8 +418,9 @@ class State:
 
 
 class Recorder:
-    def __init__(self, port, directory):
+    def __init__(self, port, directory, interrupt=False):
         self.port = port
+        self.start_command = b"i" if interrupt else b"p"
         self.directory = directory
         self.state = State()
         self.commands = queue.Queue()
@@ -386,13 +442,13 @@ class Recorder:
                     device.open()
                     device.reset_input_buffer()
                     self.state.connected = True
-                    device.write(b"p")
+                    device.write(self.start_command)
                     flushed = time.monotonic()
                     try:
                         while not self.stop_event.is_set():
                             while not self.commands.empty():
                                 command = self.commands.get_nowait()
-                                if command == b"p":
+                                if command == self.start_command:
                                     with self.state.lock:
                                         self.state.error = ""
                                 device.write(command)
@@ -458,12 +514,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default="COM6")
     parser.add_argument("--http-port", type=int, default=8765)
+    parser.add_argument("--interrupt", action="store_true", help="Use a wired MAX30102 INT on GPIO6")
     parser.add_argument("--open", action="store_true", help="Open the local viewer in your browser")
     args = parser.parse_args()
     timestamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
     directory = ROOT / "logs" / f"ppg-{timestamp}"
     directory.mkdir(parents=True, exist_ok=False)
-    recorder = Recorder(args.port, directory)
+    recorder = Recorder(args.port, directory, args.interrupt)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -518,7 +575,7 @@ def main():
                 if path.endswith("stop"):
                     recorder.state.cancel_measurement(time.monotonic())
                 recorder.state.set_streaming(path.endswith('start'), time.monotonic())
-                recorder.commands.put(b"p" if path.endswith("start") else b"x")
+                recorder.commands.put(recorder.start_command if path.endswith("start") else b"x")
             elif path in ("/api/measure/wrist", "/api/measure/bench", "/api/measure/spo2/finger", "/api/measure/spo2/wrist"):
                 try:
                     parts = path.strip("/").split("/")
